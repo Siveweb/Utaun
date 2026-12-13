@@ -11,9 +11,11 @@ from tkinter import filedialog, messagebox, scrolledtext, ttk
 import unicodedata
 import urllib.request
 import wave
-try:
-  import winsound
-except ImportError:
+if platform.system() == 'Windows':
+  import importlib
+
+  winsound = importlib.import_module('winsound')
+else:
   winsound = None
 import numpy as np
 import zipfile
