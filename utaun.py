@@ -1,5 +1,6 @@
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -10,7 +11,10 @@ from tkinter import filedialog, messagebox, scrolledtext, ttk
 import unicodedata
 import urllib.request
 import wave
-import winsound
+try:
+  import winsound
+except ImportError:
+  winsound = None
 import numpy as np
 import zipfile
 from PIL import Image
@@ -19,6 +23,37 @@ from pathlib import Path
 CURRENT_VERSION = 'ver-1.1.0 BETA'
 GITHUB_REPO = 'Siveweb/Utaun'
 TARGET_ZIP_NAME = 'utaun.zip'
+
+
+def play_wav_file(path):
+  """Play a WAV file on Windows, macOS, or Linux."""
+  system = platform.system()
+  if system == 'Windows':
+    if winsound is None:
+      raise RuntimeError('winsound is not available on this system.')
+    winsound.PlaySound(path, winsound.SND_FILENAME)
+    return
+
+  if system == 'Darwin':
+    subprocess.run(['afplay', path], check=True)
+    return
+
+  # Linux: use the first available command-line player.
+  players = [
+      ['paplay', path],
+      ['aplay', path],
+      ['ffplay', '-nodisp', '-autoexit', '-loglevel', 'quiet', path],
+      ['mpv', '--no-video', '--really-quiet', path],
+      ['play', '-q', path],
+  ]
+  for command in players:
+    if shutil.which(command[0]):
+      subprocess.run(command, check=True)
+      return
+  raise RuntimeError(
+      'No audio player was found. Please install pulseaudio-utils, '
+      'alsa-utils, ffmpeg, mpv, or sox.'
+  )
 
 
 def update_documents_folder():
@@ -218,6 +253,13 @@ def show_update_notes_window(parent_root):
 
 def perform_update(download_url):
   try:
+    if platform.system() != 'Windows':
+      messagebox.showinfo(
+          'アップデート',
+          'Mac/Linux版では自動アップデートのファイル置換はまだ対応していません。'
+          '\nお手数ですが、GitHubから最新版を手動でダウンロードしてください。',
+      )
+      return
     if getattr(sys, 'frozen', False):
       current_exe = sys.executable
       current_dir = os.path.dirname(current_exe)
@@ -332,7 +374,9 @@ def get_documents_path():
   for path in candidates:
     if os.path.exists(path):
       return path
-  return os.path.join(home, 'Documents')
+  documents_path = os.path.join(home, 'Documents')
+  os.makedirs(documents_path, exist_ok=True)
+  return documents_path
 
 
 BASE_PATH = get_documents_path()
@@ -1328,7 +1372,7 @@ def run_generator(
 
     def copy_with_admin_if_needed(src, target_dir, char_name):
       dest_folder = os.path.join(target_dir, char_name)
-      is_protected = (
+      is_protected = platform.system() == 'Windows' and (
           'Program Files' in target_dir
           or 'Windows' in target_dir
           or 'OneDrive' in target_dir
@@ -1988,7 +2032,7 @@ class UtaunUI:
         wf.setframerate(44100)
         wf.writeframes(data.tobytes())
 
-      winsound.PlaySound(tmp_name, winsound.SND_FILENAME)
+      play_wav_file(tmp_name)
 
       try:
         os.remove(tmp_name)
