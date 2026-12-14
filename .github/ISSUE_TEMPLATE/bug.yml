@@ -1,0 +1,36 @@
+name: 不具合の報告
+description: Utaunが動かない、エラーになるなどの報告
+title: "[不具合] "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: os
+    attributes:
+      label: 使っているOS
+      options:
+        - Windows
+        - Mac
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Utaunのバージョン
+      placeholder: 例：ver-1.2.1 BETA
+    validations:
+      required: true
+  - type: textarea
+    id: symptom
+    attributes:
+      label: 起きたこと
+      description: エラーの文面があればそのまま貼ってください
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 再現手順
+      description: どんな操作をしたら起きたか、順番に書いてください
+    validations:
+      required: true
