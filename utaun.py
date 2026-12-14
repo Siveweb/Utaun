@@ -13,9 +13,7 @@ import unicodedata
 import urllib.request
 import wave
 if platform.system() == 'Windows':
-  import importlib
-
-  winsound = importlib.import_module('winsound')
+  import winsound
 else:
   winsound = None
 import numpy as np
@@ -23,7 +21,7 @@ import zipfile
 from PIL import Image
 from pathlib import Path
 
-CURRENT_VERSION = 'ver-1.2.1 BETA'
+CURRENT_VERSION = 'ver-1.2.2 BETA'
 GITHUB_REPO = 'Siveweb/Utaun'
 TARGET_ZIP_NAME = 'utaun.zip'
 
