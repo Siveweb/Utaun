@@ -23,7 +23,7 @@ import zipfile
 from PIL import Image
 from pathlib import Path
 
-CURRENT_VERSION = 'ver-1.2.0 BETA'
+CURRENT_VERSION = 'ver-1.2.1 BETA'
 GITHUB_REPO = 'Siveweb/Utaun'
 TARGET_ZIP_NAME = 'utaun.zip'
 
@@ -1254,13 +1254,15 @@ def write_frq_file(path, data, height):
       f.write(struct.pack('<dd', float(height), amplitude))
 
 
-def write_wav_with_frq(folder, name, data, height):
+def write_wav_with_frq(folder, name, data, height, generated=None):
   with wave.open(os.path.join(folder, f'{name}.wav'), 'w') as f:
     f.setnchannels(1)
     f.setsampwidth(2)
     f.setframerate(44100)
     f.writeframes(data.tobytes())
   write_frq_file(os.path.join(folder, f'{name}_wav.frq'), data, height)
+  if generated is not None:
+    generated.append(name)
 
 
 def run_generator(
@@ -1277,9 +1279,7 @@ def run_generator(
 ):
   try:
     consonant_folder = os.path.join(BASE_PATH, '子音部・濁音部フォルダ')
-    if not os.path.exists(consonant_folder) or not os.path.exists(
-        os.path.join(BASE_PATH, 'oto.ini')
-    ):
+    if not os.path.exists(consonant_folder):
       return (False, l['err_no_folder'])
 
     save_dir = tempfile.mkdtemp(prefix=f'_temp_{char_name}_')
@@ -1307,6 +1307,7 @@ def run_generator(
     ) as f:
       f.write(readme_content)
 
+    generated_wavs = []
     v_dict = {
         v: generate_vowel_data(v, height, voice=voice, f3_enabled=f3_enabled)
         for v in 'あいうえおん'
@@ -1315,7 +1316,7 @@ def run_generator(
 
     for v, data in v_dict.items():
       for name in [v, v_roma_map[v]]:
-        write_wav_with_frq(char_folder, name, data, height)
+        write_wav_with_frq(char_folder, name, data, height, generated_wavs)
 
     mapping = {
         'm': ('ん', 4410, 'まみむめも'),
@@ -1335,7 +1336,7 @@ def run_generator(
       for v_hira, v_roma, idx in targets:
         combined = np.concatenate([sub, v_dict[v_hira]])
         for name in [f'{row}{v_roma}', hira_row[idx]]:
-          write_wav_with_frq(char_folder, name, combined, height)
+          write_wav_with_frq(char_folder, name, combined, height, generated_wavs)
 
     search_list = [
         ('ka', 'か', 'ka', 'か'),
@@ -1422,11 +1423,27 @@ def run_generator(
         combined = np.concatenate([c_data, v_dict[v_hira]])
         save_names = set([roma_with_conon, hira_target])
         for name in save_names:
-          write_wav_with_frq(char_folder, name, combined, height)
+          write_wav_with_frq(char_folder, name, combined, height, generated_wavs)
 
     current_ini = os.path.join(BASE_PATH, 'oto.ini')
     if os.path.exists(current_ini):
       shutil.copy(current_ini, os.path.join(char_folder, 'oto.ini'))
+    else:
+      vowel_names = {'あ', 'い', 'う', 'え', 'お', 'ん', 'a', 'i', 'u', 'e', 'o', 'nn'}
+      oto_lines = []
+      for name in dict.fromkeys(generated_wavs):
+        if name in vowel_names:
+          oto_lines.append(f'{name}.wav={name},0.0,100.0,49.999,0.0,0.0')
+        else:
+          oto_lines.append(f'{name}.wav={name},0.0,110.0,50.512,10.0,0.0')
+      with open(
+          os.path.join(char_folder, 'oto.ini'),
+          'w',
+          encoding=encoding,
+          errors='ignore',
+          newline='',
+      ) as f:
+        f.write('\r\n'.join(oto_lines) + '\r\n')
 
     def copy_with_admin_if_needed(src, target_dir, char_name):
       dest_folder = os.path.join(target_dir, char_name)
