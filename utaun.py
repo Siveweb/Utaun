@@ -3,6 +3,7 @@ import os
 import platform
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -390,6 +391,11 @@ LANG_DATA = {
         'auth': '作者',
         'desc': '説明',
         'height': '高さ',
+        'voice': '声質',
+        'voice_off': 'オフ',
+        'voice_low': 'おっさん声',
+        'voice_mid': 'ふつう',
+        'voice_high': 'アニメ声',
         'gen': '音源を作る！',
         'listen': '試聴',
         'lang_set': '言語設定',
@@ -438,6 +444,11 @@ LANG_DATA = {
         'auth': 'Author',
         'desc': 'Readme',
         'height': 'Height',
+        'voice': 'Voice',
+        'voice_off': 'Off',
+        'voice_low': 'Deep voice',
+        'voice_mid': 'Normal',
+        'voice_high': 'Anime voice',
         'gen': 'GENERATE!',
         'listen': 'Listen',
         'lang_set': 'Language',
@@ -1181,7 +1192,9 @@ LANG_DATA = {
 }
 
 
-def generate_vowel_data(v_char, height, duration=1.0, sr=44100):
+def generate_vowel_data(
+    v_char, height, duration=1.0, sr=44100, voice=1.0, f3_enabled=True
+):
   t = np.linspace(0, duration, int(sr * duration), endpoint=False)
   base_recipes = {
       'あ': [800, 1200],
@@ -1191,24 +1204,76 @@ def generate_vowel_data(v_char, height, duration=1.0, sr=44100):
       'お': [500, 800],
       'ん': [250, 600],
   }
+  # Third formants from the web version of Utaun.
+  f3_recipes = {
+      'あ': 2900,
+      'い': 3200,
+      'う': 2400,
+      'え': 2900,
+      'お': 2400,
+      'ん': 2200,
+  }
   base = base_recipes.get(v_char, [800, 1200])
   base_height = 200.0
   diff = max(0, height - base_height)
   shift_rate = 0.25
   targets = [val + (diff * shift_rate) for val in base]
+  f3_base = f3_recipes.get(v_char, 2500) + (diff * shift_rate)
+  if f3_enabled:
+    voice = min(max(voice, 0.0), 3.0)
+    f3_freq = min(4000, max(targets[1] + 800, f3_base * (0.85 + 0.15 * voice)))
+    f3_amp = 0.10 + 0.20 * voice
+    f3_width = 120000
+  else:
+    f3_freq = f3_base
+    f3_amp = 0.42
+    f3_width = 200000
   signal = np.zeros_like(t)
   max_harmonic = int(sr / 2 / height)
   for n in range(1, min(max_harmonic, 30)):
     freq = height * n
     amp = sum((np.exp(-(freq - c) ** 2 / 50000) for c in targets))
+    amp += f3_amp * np.exp(-((freq - f3_freq) ** 2) / f3_width)
+    over = max(0, freq - 3600)
+    amp *= max(0.12, 1 / (1 + (over / 4500) ** 2 * 0.85))
     signal += amp / (n**1.2) * np.sin(2 * np.pi * freq * t)
   if np.max(np.abs(signal)) > 0:
     signal = signal / np.max(np.abs(signal)) * 0.7
   return (signal * 32767).astype(np.int16)
 
 
+def write_frq_file(path, data, height):
+  """Write a UTAU .frq file (FREQ0003) for a generated wav."""
+  samples_per_point = 256
+  count = int(np.ceil(len(data) / samples_per_point)) if len(data) else 0
+  with open(path, 'wb') as f:
+    f.write(struct.pack('<8sid16xi', b'FREQ0003', samples_per_point, float(height), count))
+    for i in range(count):
+      chunk = data[i * samples_per_point:(i + 1) * samples_per_point]
+      amplitude = float(np.max(np.abs(chunk.astype(np.float64))) / 32768) if len(chunk) else 0.0
+      f.write(struct.pack('<dd', float(height), amplitude))
+
+
+def write_wav_with_frq(folder, name, data, height):
+  with wave.open(os.path.join(folder, f'{name}.wav'), 'w') as f:
+    f.setnchannels(1)
+    f.setsampwidth(2)
+    f.setframerate(44100)
+    f.writeframes(data.tobytes())
+  write_frq_file(os.path.join(folder, f'{name}_wav.frq'), data, height)
+
+
 def run_generator(
-    char_name, author, readme_content, icon_path, height, encoding, l, export_config
+    char_name,
+    author,
+    readme_content,
+    icon_path,
+    height,
+    encoding,
+    l,
+    export_config,
+    voice=1.0,
+    f3_enabled=True,
 ):
   try:
     consonant_folder = os.path.join(BASE_PATH, '子音部・濁音部フォルダ')
@@ -1242,16 +1307,15 @@ def run_generator(
     ) as f:
       f.write(readme_content)
 
-    v_dict = {v: generate_vowel_data(v, height) for v in 'あいうえおん'}
+    v_dict = {
+        v: generate_vowel_data(v, height, voice=voice, f3_enabled=f3_enabled)
+        for v in 'あいうえおん'
+    }
     v_roma_map = {'あ': 'a', 'い': 'i', 'う': 'u', 'え': 'e', 'お': 'o', 'ん': 'nn'}
 
     for v, data in v_dict.items():
       for name in [v, v_roma_map[v]]:
-        with wave.open(os.path.join(char_folder, f'{name}.wav'), 'w') as f:
-          f.setnchannels(1)
-          f.setsampwidth(2)
-          f.setframerate(44100)
-          f.writeframes(data.tobytes())
+        write_wav_with_frq(char_folder, name, data, height)
 
     mapping = {
         'm': ('ん', 4410, 'まみむめも'),
@@ -1271,11 +1335,7 @@ def run_generator(
       for v_hira, v_roma, idx in targets:
         combined = np.concatenate([sub, v_dict[v_hira]])
         for name in [f'{row}{v_roma}', hira_row[idx]]:
-          with wave.open(os.path.join(char_folder, f'{name}.wav'), 'w') as f:
-            f.setnchannels(1)
-            f.setsampwidth(2)
-            f.setframerate(44100)
-            f.writeframes(combined.tobytes())
+          write_wav_with_frq(char_folder, name, combined, height)
 
     search_list = [
         ('ka', 'か', 'ka', 'か'),
@@ -1362,11 +1422,7 @@ def run_generator(
         combined = np.concatenate([c_data, v_dict[v_hira]])
         save_names = set([roma_with_conon, hira_target])
         for name in save_names:
-          with wave.open(os.path.join(char_folder, f'{name}.wav'), 'w') as f:
-            f.setnchannels(1)
-            f.setsampwidth(2)
-            f.setframerate(44100)
-            f.writeframes(combined.tobytes())
+          write_wav_with_frq(char_folder, name, combined, height)
 
     current_ini = os.path.join(BASE_PATH, 'oto.ini')
     if os.path.exists(current_ini):
@@ -1471,7 +1527,7 @@ class UtaunUI:
     except:
       pass
     window_width = 600
-    window_height = 650
+    window_height = 740
 
     screen_width = root.winfo_screenwidth()
     screen_height = root.winfo_screenheight()
@@ -1505,6 +1561,10 @@ class UtaunUI:
 
     self.export_path_var = tk.StringVar(
         value=self.settings.get('export_path', '')
+    )
+    self.voice_var = tk.DoubleVar(value=self.settings.get('voice', 1.0))
+    self.f3_enabled_var = tk.BooleanVar(
+        value=self.settings.get('f3_enabled', True)
     )
 
     self.icon_path = ''
@@ -1601,6 +1661,42 @@ class UtaunUI:
     self.height_sc.set(self.settings.get('height', 311))
     self.height_sc.pack()
 
+    self.lb_voice = tk.Label(root, font=('MS Gothic', 12, 'bold'))
+    self.lb_voice.pack(pady=(5, 0))
+    self.voice_frame = tk.Frame(root)
+    self.voice_frame.pack(pady=2)
+    self.lb_voice_value = tk.Label(
+        self.voice_frame, font=('MS Gothic', 10)
+    )
+    self.lb_voice_value.pack(side='left', padx=6)
+    self.chk_f3 = tk.Checkbutton(
+        self.voice_frame,
+        text='f3オン',
+        variable=self.f3_enabled_var,
+        font=('MS Gothic', 9),
+        command=self.update_voice_label,
+    )
+    self.chk_f3.pack(side='left', padx=6)
+    self.voice_sc = tk.Scale(
+        root,
+        from_=0,
+        to=3,
+        resolution=0.01,
+        orient='horizontal',
+        highlightthickness=0,
+        length=250,
+        variable=self.voice_var,
+        showvalue=False,
+        command=lambda _v: self.update_voice_label(),
+    )
+    self.voice_sc.pack()
+    self.voice_ends = tk.Frame(root)
+    self.voice_ends.pack()
+    self.lb_voice_low = tk.Label(self.voice_ends, font=('MS Gothic', 9))
+    self.lb_voice_low.pack(side='left', padx=45)
+    self.lb_voice_high = tk.Label(self.voice_ends, font=('MS Gothic', 9))
+    self.lb_voice_high.pack(side='right', padx=45)
+
     self.listen_wrap = tk.Frame(root, bd=1)
     self.listen_wrap.pack(pady=10)
     self.listen_btn = tk.Button(
@@ -1665,6 +1761,8 @@ class UtaunUI:
               'utau_enabled': self.utau_enabled_var.get(),
               'utau_path': self.utau_path_var.get(),
               'export_path': self.export_path_var.get(),
+              'voice': self.voice_var.get(),
+              'f3_enabled': self.f3_enabled_var.get(),
           },
           f,
       )
@@ -1682,7 +1780,7 @@ class UtaunUI:
     scale_bg = '#1e1e1e' if is_dark else '#ffffff'
 
     self.root.configure(bg=bg_color)
-    for widget in [self.header, self.enc_frame]:
+    for widget in [self.header, self.enc_frame, self.voice_frame, self.voice_ends]:
       widget.configure(bg=bg_color)
 
     self.title_lbl.configure(bg=bg_color, fg=fg_color)
@@ -1697,6 +1795,10 @@ class UtaunUI:
         self.lb_enc,
         self.lb_icon,
         self.lb_height,
+        self.lb_voice,
+        self.lb_voice_value,
+        self.lb_voice_low,
+        self.lb_voice_high,
     ]:
       lbl.configure(bg=bg_color, fg=fg_color)
 
@@ -1713,7 +1815,7 @@ class UtaunUI:
     for ent in [self.name_ent, self.auth_ent, self.desc_txt]:
       ent.configure(bg=entry_bg, fg=entry_fg, insertbackground=entry_fg)
 
-    for rb in [self.rb_sjis, self.rb_utf8]:
+    for rb in [self.rb_sjis, self.rb_utf8, self.chk_f3]:
       rb.configure(
           bg=bg_color,
           fg=fg_color,
@@ -1723,6 +1825,13 @@ class UtaunUI:
       )
 
     self.icon_btn.configure(bg=btn_bg, fg=btn_fg)
+    self.voice_sc.configure(
+        bg=scale_bg,
+        fg=fg_color,
+        troughcolor=trough_color,
+        activebackground=btn_bg,
+        highlightthickness=0,
+    )
     self.height_sc.configure(
         bg=scale_bg,
         fg=fg_color,
@@ -1739,9 +1848,25 @@ class UtaunUI:
     self.lb_auth.config(text=l['auth'])
     self.lb_desc.config(text=l['desc'])
     self.lb_height.config(text=l['height'])
+    self.lb_voice.config(text=l.get('voice', 'Voice'))
+    self.lb_voice_low.config(text=l.get('voice_low', 'Deep voice'))
+    self.lb_voice_high.config(text=l.get('voice_high', 'Anime voice'))
+    self.update_voice_label()
     self.lb_enc.config(text=l['enc_set'])
     self.gen_btn.config(text=l['gen'])
     self.listen_btn.config(text=f"♪ {l['listen']}")
+
+  def update_voice_label(self):
+    l = LANG_DATA.get(self.lang_var.get(), LANG_DATA['🇯🇵 日本語'])
+    if not self.f3_enabled_var.get():
+      text = l.get('voice_off', 'Off')
+    elif self.voice_var.get() <= 0.5:
+      text = l.get('voice_low', 'Deep voice')
+    elif self.voice_var.get() >= 2:
+      text = l.get('voice_high', 'Anime voice')
+    else:
+      text = l.get('voice_mid', 'Normal')
+    self.lb_voice_value.config(text=text)
 
   def open_settings(self):
     top = tk.Toplevel(self.root)
@@ -2023,7 +2148,13 @@ class UtaunUI:
 
   def play_demo(self):
     try:
-      data = generate_vowel_data('あ', self.height_sc.get(), duration=0.5)
+      data = generate_vowel_data(
+          'あ',
+          self.height_sc.get(),
+          duration=0.5,
+          voice=self.voice_var.get(),
+          f3_enabled=self.f3_enabled_var.get(),
+      )
 
       with tempfile.NamedTemporaryFile(delete=False, suffix='.wav') as tmp:
         tmp_name = tmp.name
@@ -2076,6 +2207,8 @@ class UtaunUI:
         self.encoding_var.get(),
         l,
         export_config,
+        voice=self.voice_var.get(),
+        f3_enabled=self.f3_enabled_var.get(),
     )
 
     self.gen_btn.config(text=l['gen'], state='normal')
