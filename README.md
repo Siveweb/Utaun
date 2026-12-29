@@ -11,6 +11,9 @@ UTAU用の単独音（CV）音源を生成するアプリです。
 <a href="https://siveweb.github.io/Utaun-site/index.html">
   <img src="image/無題284_20261001224229.png" alt="Utaun公式サイト" width="150px"></a>
 
+**itch.ioからダウンロードする**
+https://sivelalala.itch.io/utaun
+
 ## ダウンロード
 
 [Releases](https://github.com/Siveweb/Utaun/releases) から、
